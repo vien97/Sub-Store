@@ -796,7 +796,8 @@ const snellParser = (proxy = {}, includeUnsupportedProxy = false) => {
     if (parsedProxy.server_port < 0 || parsedProxy.server_port > 65535)
         throw 'invalid port';
     if (outputVersion != null) parsedProxy.version = outputVersion;
-    if (proxy._userkey) parsedProxy.userkey = proxy._userkey;
+    if (proxy.userkey || proxy._userkey)
+        parsedProxy.userkey = proxy.userkey || proxy._userkey;
     if (outputVersion === 6) {
         if (proxy.mode) parsedProxy.mode = proxy.mode;
         if (includeUnsupportedProxy && proxy['quic-proxy-mode'])
@@ -1338,6 +1339,20 @@ const wireguardParser = (proxy = {}) => {
                 address = parsedProxy.server;
                 port = parseInt(`${parsedProxy.server_port}`, 10);
             }
+            let allowedIps =
+                p['allowed-ips'] ||
+                p.allowed_ips ||
+                proxy['allowed-ips'] ||
+                proxy.allowed_ips;
+            if (typeof allowedIps === 'string') {
+                allowedIps = allowedIps
+                    .split(',')
+                    .map((i) => i.trim())
+                    .filter(Boolean);
+            }
+            if (!Array.isArray(allowedIps) || allowedIps.length === 0) {
+                allowedIps = ['0.0.0.0/0', ...(proxy.ipv6 ? ['::/0'] : [])];
+            }
             const peer = {
                 address,
                 port,
@@ -1354,11 +1369,7 @@ const wireguardParser = (proxy = {}) => {
                     p['pre-shared-key'] ||
                     p['pre_shared_key'] ||
                     parsedProxy.pre_shared_key,
-                allowed_ips: p['allowed-ips'] ||
-                    p.allowed_ips || [
-                        '0.0.0.0/0',
-                        ...(proxy.ipv6 ? ['::/0'] : []),
-                    ],
+                allowed_ips: allowedIps,
                 reserved: [],
             };
             if (typeof p.reserved === 'string') {
