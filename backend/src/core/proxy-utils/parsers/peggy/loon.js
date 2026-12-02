@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import peggy from 'peggy';
-import { setLoonXhttpOption } from '../../loon-xhttp';
+import { getLoonGrpcSettings, LOON_TROJAN_GRPC_H2C } from '../../loon-grpc';
+import { getLoonXhttpAlpnSettings, setLoonXhttpOption } from '../../loon-xhttp';
 
 const grammars = String.raw`
 // global initializer
@@ -37,17 +38,37 @@ const grammars = String.raw`
             proxy.network = "http";
             $set(proxy, "http-opts.path", transport.path);
             $set(proxy, "http-opts.headers.Host", transport.host);
+        } else if (transport.type === "grpc") {
+            if (proxy.type === "vmess" && proxy.alterId !== 0) {
+                throw new Error("VMess gRPC requires AEAD");
+            }
+            proxy.network = "grpc";
+            proxy.udp ??= false;
+            const { "service-name": serviceName, mode, host } = transport;
+            if (serviceName != null) $set(proxy, "grpc-opts.grpc-service-name", serviceName);
+            if (mode != null) $set(proxy, "grpc-opts._grpc-type", mode);
+            if (host != null) $set(proxy, "grpc-opts._grpc-authority", host);
+            const { tls, maxStreams } = options.getLoonGrpcSettings(
+                proxy, proxy.alpn?.join(","), transport["mux-max-streams"]
+            );
+            proxy.tls = tls;
+            if (proxy.type === "trojan" && tls === false) {
+                proxy[options.LOON_TROJAN_GRPC_H2C] = true;
+            }
+            if (maxStreams != null) proxy._loon_grpc_mux_max_streams = maxStreams;
         } else if (transport.type === "xhttp") {
             if (proxy.type === "vmess" && proxy.alterId !== 0) {
                 throw new Error("VMess XHTTP requires AEAD");
             }
             proxy.network = "xhttp";
             proxy.udp ??= false;
+            proxy.alpn ??= [options.getLoonXhttpAlpnSettings(proxy).defaultAlpn];
             if (transport.path != null) xhttpOpts.path = transport.path;
             if (transport.host != null) xhttpOpts.host = transport.host;
             const download = xhttpOpts["download-settings"];
             if (download) {
                 download.tls ??= Boolean(download["reality-opts"]?.["public-key"]);
+                download.alpn ??= [options.getLoonXhttpAlpnSettings(download, true).defaultAlpn];
                 const fingerprint = loonClientFingerprint(download._loon_tls_profile);
                 if (fingerprint) download["client-fingerprint"] = fingerprint;
             }
@@ -113,13 +134,13 @@ shadowsocks = tag equals "shadowsocks"i address method password (obfs_typev obfs
     }
     handleShadowTLS();
 }
-vmess = tag equals "vmess"i address vmess_method uuid (xhttp_transport/transport/transport_host/transport_path/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/vmess_alterId/fast_open/udp_relay/ip_mode/public_key/short_id/block_quic/others)* {
+vmess = tag equals "vmess"i address vmess_method uuid (grpc_transport/xhttp_transport/transport/transport_host/transport_path/grpc_option/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/vmess_alterId/fast_open/udp_relay/ip_mode/public_key/short_id/block_quic/others)* {
     proxy.type = "vmess";
     proxy.cipher = proxy.cipher || "auto";
     proxy.alterId = proxy.alterId || 0;
     handleTransport();
 }
-vless = tag equals "vless"i address uuid (xhttp_transport/transport/transport_host/transport_path/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/fast_open/udp_relay/ip_mode/flow/vless_encryption/public_key/short_id/block_quic/others)* {
+vless = tag equals "vless"i address uuid (grpc_transport/xhttp_transport/transport/transport_host/transport_path/grpc_option/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/fast_open/udp_relay/ip_mode/flow/vless_encryption/public_key/short_id/block_quic/others)* {
     proxy.type = "vless";
     const { mode, rtt, padding, "public-keys": publicKeys } = vlessEncryption;
     if (mode && mode !== "none") {
@@ -128,7 +149,7 @@ vless = tag equals "vless"i address uuid (xhttp_transport/transport/transport_ho
     }
     handleTransport();
 }
-trojan = tag equals "trojan"i address password (xhttp_transport/transport/transport_host/transport_path/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/fast_open/udp_relay/ip_mode/public_key/short_id/block_quic/others)* {
+trojan = tag equals "trojan"i address password (grpc_transport/xhttp_transport/transport/transport_host/transport_path/grpc_option/xhttp_option/over_tls/tls_name/sni/tls_verification/tls_cert_sha256/tls_pubkey_sha256/tls_profile/alpn/fast_open/udp_relay/ip_mode/public_key/short_id/block_quic/others)* {
     proxy.type = "trojan";
     handleTransport();
 }
@@ -271,6 +292,11 @@ transport = comma "transport" equals type:("tcp"/"ws"/"http") { transport.type =
 transport_host = comma "host" equals value:option_value { transport.host = value; }
 transport_path = comma "path" equals value:option_value { transport.path = value; }
 
+grpc_transport = comma "transport" equals "grpc" { transport.type = "grpc"; }
+grpc_option = comma "grpc-" key:("service-name"/"mode"/"mux-max-streams") equals value:option_value {
+    transport[key] = value;
+}
+
 xhttp_transport = comma "transport" equals "xhttp" { transport.type = "xhttp"; }
 xhttp_option = comma "xhttp-" key:$[a-z0-9-]+ equals value:option_value {
     options.setLoonXhttpOption(xhttpOpts, key, value);
@@ -379,6 +405,9 @@ export default function getParser() {
         parser = {
             parse: (input) =>
                 generated.parse(input, {
+                    getLoonGrpcSettings,
+                    LOON_TROJAN_GRPC_H2C,
+                    getLoonXhttpAlpnSettings,
                     setLoonXhttpOption,
                     decodeGeckoPassword,
                 }),
