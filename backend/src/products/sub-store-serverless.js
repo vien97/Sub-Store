@@ -35,9 +35,15 @@ import registerMiscRoutes from '@/restful/miscs';
 import registerAgeRoutes from '@/restful/age';
 
 migrate();
-restoreFromDataUrl();
+// Wait for the cold-start restore (SUB_STORE_DATA_URL) before serving any
+// request, so the first request after a cold start never sees an empty store.
+const ready = restoreFromDataUrl();
+const app = buildApp();
 
-export default buildApp();
+export default async function handler(req, res) {
+    await ready;
+    return app(req, res);
+}
 
 function buildApp() {
     const $app = express({ substore: $ });
