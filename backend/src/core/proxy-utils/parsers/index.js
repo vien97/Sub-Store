@@ -2723,6 +2723,17 @@ function Clash_All() {
         if (proxy.type === 'vmess') {
             proxy.cipher = normalizeVmessSecurity(proxy.cipher);
         }
+        // mihomo 只有 VLESS 有 XHTTP, Clash 订阅里的 VMess XHTTP (如 Egern 的写法)
+        // 按同样的规则读: 下行继承节点本身, 明文缺省走 h2c (Xray 写法明文是 HTTP/1.1)
+        if (
+            ['vless', 'vmess'].includes(proxy.type) &&
+            proxy.network === 'xhttp'
+        ) {
+            proxy._mihomo_xhttp = true;
+            if (isPlainObject(proxy['xhttp-opts']?.['download-settings'])) {
+                proxy._mihomo_xhttp_download = true;
+            }
+        }
 
         return proxy;
     };

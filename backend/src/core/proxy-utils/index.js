@@ -37,7 +37,7 @@ import Gist from '@/utils/gist';
 import {
     isShadowsocksOverTls,
     normalizeWireGuardInterface,
-    supportsTrustTunnelClientRandomAuth,
+    supportsTrustTunnelClientRandomOptions,
 } from './producers/utils';
 import { doh } from '@/utils/dns';
 import JSON5 from 'json5';
@@ -443,13 +443,14 @@ function produce(proxies, targetPlatform, type, opts = {}) {
     }
 
     const normalizedTarget = String(targetPlatform).toLowerCase();
+    const isStashTarget = normalizedTarget === 'stash';
     const isSurgeStyleTarget = ['surge', 'surgemac', 'surfboard'].includes(
         normalizedTarget,
     );
 
     // filter unsupported proxies
     proxies = proxies.filter((proxy) => {
-        if (!supportsTrustTunnelClientRandomAuth(proxy, targetPlatform)) {
+        if (!supportsTrustTunnelClientRandomOptions(proxy, targetPlatform)) {
             return false;
         }
         const includeUnsupportedProxy = opts['include-unsupported-proxy'];
@@ -600,7 +601,9 @@ function produce(proxies, targetPlatform, type, opts = {}) {
                 proxy.ports = proxy.ports.replace(/\//g, ',');
             }
             if (!proxy.port) {
-                proxy.port = getRandomPort(proxy.ports);
+                const allPorts =
+                    isStashTarget && ['*', 'all'].includes(proxy.ports);
+                proxy.port = getRandomPort(allPorts ? '1-65535' : proxy.ports);
             }
         }
         if (proxy.type === 'wireguard') {
@@ -693,7 +696,7 @@ function supportsRootProxyHeaders(proxy, targetPlatform) {
         return proxy.type === 'h2-connect';
     }
 
-    if (normalizedTarget === 'egern') {
+    if (['egern', 'stash'].includes(normalizedTarget)) {
         return proxy.type === 'http';
     }
 
@@ -1099,10 +1102,15 @@ function lastParse(proxy) {
         if (!proxy.sni && !isIP(proxy.server)) {
             proxy.sni = proxy.server;
         }
+        // mihomo 写法的 XHTTP 下行 (download-settings) 只继承节点上写明的 servername,
+        // 记下这里自动补的 sni, 输出下行时不把它当成写明的
+        if (proxy.sni && proxy._mihomo_xhttp_download === true) {
+            proxy._auto_sni = proxy.sni;
+        }
     }
     // if (['hysteria', 'hysteria2', 'tuic'].includes(proxy.type)) {
     if (proxy.ports) {
-        proxy.ports = String(proxy.ports).replace(/\//g, ',');
+        proxy.ports = String(proxy.ports).replace(/[;/]/g, ',');
     } else {
         delete proxy.ports;
     }
