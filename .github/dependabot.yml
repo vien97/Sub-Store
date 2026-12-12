@@ -1,0 +1,67 @@
+# To get started with Dependabot version updates, you'll need to specify which
+# package ecosystems to update and where the package manifests are located.
+# Please see the documentation for all configuration options:
+# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+version: 2
+updates:
+  - package-ecosystem: "" # See documentation for possible values
+    directory: "/" # Location of package manifests
+    schedule:
+      interval: "weekly"
+      
+# Full example demonstrating all branch name options
+
+version: 2
+
+multi-ecosystem-groups:
+  infrastructure:
+    schedule:
+      interval: "weekly"
+    pull-request-branch-name:
+      template: "{prefix}/infra/{name}"
+      word-separator: "-"
+      branch-name-case: "lowercase"
+
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    pull-request-branch-name:
+      separator: "-"
+      word-separator: "-"
+      branch-name-case: "lowercase"
+    groups:
+      frontend-deps:
+        patterns: ["react*", "next*"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    pull-request-branch-name:
+      template: "{prefix}/{package_manager}/{dependency}-{version}"
+      max-length: 60
+
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    pull-request-branch-name:
+      prefix: "deps"
+      branch-name-case: "lowercase"
+    groups:
+      django-deps:
+        patterns: ["django*"]
+
+  # These entries participate in the "infrastructure" multi-ecosystem group
+  - package-ecosystem: "docker"
+    directory: "/infra"
+    patterns: ["nginx", "redis", "postgres"]
+    multi-ecosystem-group: "infrastructure"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra"
+    patterns: ["hashicorp/*"]
+    multi-ecosystem-group: "infrastructure"
