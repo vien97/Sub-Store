@@ -33,8 +33,34 @@ export function isPresent(obj, attr) {
     return typeof data !== 'undefined' && data !== null;
 }
 
+export function parseUdpFlag(value) {
+    if (value == null) return;
+    if (typeof value === 'string') value = value.trim().toLowerCase();
+    return [true, 1, '1', 'true', 'on'].includes(value);
+}
+
+export function getUdpOverTcpOptions(proxy) {
+    const version = proxy['udp-over-tcp-version'];
+    return {
+        udp: parseUdpFlag(proxy.udp),
+        uot: parseUdpFlag(proxy['udp-over-tcp'] ?? proxy.uot),
+        version:
+            typeof version === 'string' && /^\d+$/.test(version.trim())
+                ? Number(version)
+                : version,
+    };
+}
+
 export function quoteProxyValue(value) {
     return `"${String(value).replace(/["\\]/g, '\\$&')}"`;
+}
+
+export function quoteSnellPsk(value) {
+    const psk = String(value);
+    // 旧配置保留中间的字面反斜杠。双引号或末尾反斜杠需要成对转义。
+    return psk.includes('"') || psk.endsWith('\\')
+        ? quoteProxyValue(psk)
+        : `"${psk}"`;
 }
 
 export function supportsVlessTransportSecurity(proxy) {

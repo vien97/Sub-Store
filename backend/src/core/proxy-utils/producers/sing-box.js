@@ -3,6 +3,7 @@ import ClashMeta_Producer from './clashmeta';
 import $ from '@/core/app';
 import { isPlainObject } from '@/utils';
 import {
+    getUdpOverTcpOptions,
     getWireGuardAddressWithCIDR,
     isTrojanGrpcH2c,
     normalizePluginMuxValue,
@@ -13,6 +14,7 @@ import {
     parseSafeIntegerValue,
 } from '../transport-path';
 import { normalizeVmessSecurity } from '../vmess-security';
+import { getNaiveProtocol, parseNaiveHeaders } from '../naive';
 
 const ipVersions = {
     ipv4: 'ipv4_only',
@@ -73,6 +75,16 @@ const networkParser = (proxy, parsedProxy) => {
     if (proxy.udp === false) {
         parsedProxy.network = 'tcp';
     }
+};
+const udpOverTcpParser = (proxy, parsedProxy) => {
+    const { udp, uot, version } = getUdpOverTcpOptions(proxy);
+    // Enabling UoT also enables UDP routing on a sing-box Naive outbound.
+    if (!uot || (proxy.type === 'naive' && udp !== true)) return;
+    // Mihomo defaults to v1. A bare true in sing-box would select v2.
+    parsedProxy.udp_over_tcp = {
+        enabled: true,
+        version: version === 2 ? 2 : 1,
+    };
 };
 const tfoParser = (proxy, parsedProxy) => {
     parsedProxy.tcp_fast_open = false;
@@ -324,7 +336,12 @@ const getSingBoxUtlsFingerprint = (value) => {
 
 const tlsCertificateParser = (proxy, parsedProxy) => {
     const tls = parsedProxy.tls;
-    if (proxy.ca) tls.certificate_path = `${proxy.ca}`;
+    if (
+        proxy.type === 'naive' &&
+        /-----BEGIN CERTIFICATE-----/.test(proxy.ca)
+    ) {
+        tls.certificate = [proxy.ca];
+    } else if (proxy.ca) tls.certificate_path = `${proxy.ca}`;
     if (proxy.ca_str) tls.certificate = [proxy.ca_str];
     if (proxy['ca-str']) tls.certificate = [proxy['ca-str']];
     if (proxy._certificate) tls.certificate = proxy._certificate;
@@ -381,6 +398,30 @@ const tlsParser = (proxy, parsedProxy) => {
     if (proxy.sni && proxy.sni !== '') parsedProxy.tls.server_name = proxy.sni;
     if (proxy['skip-cert-verify']) parsedProxy.tls.insecure = true;
     if (proxy.insecure) parsedProxy.tls.insecure = true;
+    if (proxy._ech && isPlainObject(proxy._ech)) {
+        parsedProxy.tls.ech = proxy._ech;
+    } else if (proxy['ech-opts'] && isPlainObject(proxy['ech-opts'])) {
+        parsedProxy.tls.ech = parsedProxy.tls.ech || {};
+        parsedProxy.tls.ech.enabled = proxy['ech-opts'].enable;
+        const echOptsConfig = proxy['ech-opts'].config;
+        if (Array.isArray(echOptsConfig) || typeof echOptsConfig === 'string') {
+            const config = normalizePemLines(echOptsConfig, 'ECH CONFIGS');
+            if (config) parsedProxy.tls.ech.config = config;
+        }
+        parsedProxy.tls.ech.query_server_name =
+            proxy['ech-opts']['query-server-name'];
+        parsedProxy.tls.ech.config_path = proxy['ech-opts']['config-path'];
+        parsedProxy.tls.ech.fragment = proxy['ech-opts']['fragment'];
+        parsedProxy.tls.ech.fragment_fallback_delay =
+            proxy['ech-opts']['fragment-fallback-delay'];
+        parsedProxy.tls.ech.record_fragment =
+            proxy['ech-opts']['record-fragment'];
+    }
+    // NaiveProxy uses Cronet, which manages ALPN and the TLS handshake itself.
+    if (proxy.type === 'naive') {
+        tlsCertificateParser(proxy, parsedProxy);
+        return;
+    }
     if (proxy['disable-sni']) parsedProxy.tls.disable_sni = true;
     if (typeof proxy.alpn === 'string') {
         parsedProxy.tls.alpn = [proxy.alpn];
@@ -409,25 +450,6 @@ const tlsParser = (proxy, parsedProxy) => {
                 enabled: true,
                 fingerprint,
             };
-    }
-    if (proxy._ech && isPlainObject(proxy._ech)) {
-        parsedProxy.tls.ech = proxy._ech;
-    } else if (proxy['ech-opts'] && isPlainObject(proxy['ech-opts'])) {
-        parsedProxy.tls.ech = parsedProxy.tls.ech || {};
-        parsedProxy.tls.ech.enabled = proxy['ech-opts'].enable;
-        const echOptsConfig = proxy['ech-opts'].config;
-        if (Array.isArray(echOptsConfig) || typeof echOptsConfig === 'string') {
-            const config = normalizePemLines(echOptsConfig, 'ECH CONFIGS');
-            if (config) parsedProxy.tls.ech.config = config;
-        }
-        parsedProxy.tls.ech.query_server_name =
-            proxy['ech-opts']['query-server-name'];
-        parsedProxy.tls.ech.config_path = proxy['ech-opts']['config-path'];
-        parsedProxy.tls.ech.fragment = proxy['ech-opts']['fragment'];
-        parsedProxy.tls.ech.fragment_fallback_delay =
-            proxy['ech-opts']['fragment-fallback-delay'];
-        parsedProxy.tls.ech.record_fragment =
-            proxy['ech-opts']['record-fragment'];
     }
     if (proxy._curve_preferences && Array.isArray(proxy._curve_preferences)) {
         parsedProxy.tls.curve_preferences = proxy._curve_preferences;
@@ -565,17 +587,7 @@ const shadowTLSParser = (proxy = {}) => {
         password: proxy.password,
         detour: getShadowTLSTag(proxy),
     };
-    if (proxy.uot) ssPart.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        ssPart.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, ssPart);
     networkParser(proxy, ssPart);
     smuxParser(proxy.smux, ssPart);
     return {
@@ -660,17 +672,7 @@ const ssParser = (proxy = {}) => {
     };
     if (parsedProxy.server_port < 0 || parsedProxy.server_port > 65535)
         throw 'invalid port';
-    if (proxy.uot) parsedProxy.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        parsedProxy.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, parsedProxy);
     if (proxy['fast-open']) parsedProxy.udp_fragment = true;
     networkParser(proxy, parsedProxy);
     tfoParser(proxy, parsedProxy);
@@ -954,6 +956,12 @@ const trojanParser = (proxy = {}) => {
     return parsedProxy;
 };
 const naiveParser = (proxy = {}) => {
+    const protocol = getNaiveProtocol(proxy);
+    if (!['https', 'quic'].includes(protocol)) {
+        throw new Error(
+            `Platform sing-box does not support NaiveProxy protocol ${protocol}`,
+        );
+    }
     const parsedProxy = {
         tag: proxy.name,
         type: 'naive',
@@ -963,19 +971,9 @@ const naiveParser = (proxy = {}) => {
     };
     if (parsedProxy.server_port < 0 || parsedProxy.server_port > 65535)
         throw 'invalid port';
-    if (proxy.username) parsedProxy.username = proxy.username;
-    if (proxy.password) parsedProxy.password = proxy.password;
-    if (proxy.uot) parsedProxy.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        parsedProxy.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    if (proxy.username != null) parsedProxy.username = String(proxy.username);
+    if (proxy.password != null) parsedProxy.password = String(proxy.password);
+    udpOverTcpParser(proxy, parsedProxy);
     const insecure_concurrency = parseInt(
         `${proxy['insecure-concurrency']}`,
         10,
@@ -983,15 +981,32 @@ const naiveParser = (proxy = {}) => {
     if (Number.isInteger(insecure_concurrency) && insecure_concurrency >= 0)
         parsedProxy.insecure_concurrency = insecure_concurrency;
     if (proxy['extra-headers'])
-        parsedProxy.extra_headers = proxy['extra-headers'];
-    if (proxy.quic) parsedProxy.quic = !!proxy.quic;
-    if (proxy['quic-congestion-control'])
-        parsedProxy.quic_congestion_control = proxy['quic-congestion-control'];
+        parsedProxy.extra_headers = parseNaiveHeaders(proxy['extra-headers']);
+    if (protocol === 'quic') parsedProxy.quic = true;
+    const congestion = String(
+        proxy['quic-congestion-control'] ??
+            proxy['congestion-controller'] ??
+            '',
+    )
+        .trim()
+        .toLowerCase();
+    if (['bbr', 'bbr2', 'cubic', 'reno'].includes(congestion))
+        parsedProxy.quic_congestion_control = congestion;
+    if (proxy['stream-receive-window'] != null)
+        parsedProxy.stream_receive_window = proxy['stream-receive-window'];
+    if (proxy['connection-receive-window'] != null)
+        parsedProxy.connection_receive_window =
+            proxy['connection-receive-window'];
+    const rotation =
+        proxy['connection-rotation-interval'] ?? proxy['tunnel-timeout'];
+    if (rotation != null)
+        parsedProxy.connection_rotation_interval = /^\d+$/.test(rotation)
+            ? `${rotation}s`
+            : rotation;
     if (proxy['fast-open']) parsedProxy.udp_fragment = true;
     tfoParser(proxy, parsedProxy);
     detourParser(proxy, parsedProxy);
     tlsParser(proxy, parsedProxy);
-    smuxParser(proxy.smux, parsedProxy);
     ipVersionParser(proxy, parsedProxy);
     domainResolverParser(proxy, parsedProxy);
     if (parsedProxy.tls?.insecure) {
@@ -1544,7 +1559,7 @@ export default function singbox_Producer() {
                     },
                 ]),
         );
-        ClashMeta_Producer()
+        ClashMeta_Producer({ forSingBox: true })
             .produce(proxies, 'internal', { 'include-unsupported-proxy': true })
             .map((proxy) => {
                 const listStart = list.length;

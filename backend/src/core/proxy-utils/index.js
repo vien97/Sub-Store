@@ -27,6 +27,7 @@ import PROXY_PREPROCESSORS from './preprocessors';
 import PROXY_PRODUCERS from './producers';
 import PROXY_PARSERS from './parsers';
 import { LOON_TROJAN_GRPC_H2C } from './loon-grpc';
+import { getNaiveProtocol } from './naive';
 import $ from '@/core/app';
 import { FILES_KEY, MODULES_KEY } from '@/constants';
 import { findByName } from '@/utils/database';
@@ -37,6 +38,7 @@ import Gist from '@/utils/gist';
 import {
     isShadowsocksOverTls,
     normalizeWireGuardInterface,
+    parseUdpFlag,
     supportsTrustTunnelClientRandomOptions,
 } from './producers/utils';
 import { doh } from '@/utils/dns';
@@ -558,6 +560,8 @@ function produce(proxies, targetPlatform, type, opts = {}) {
     });
 
     proxies = proxies.map((proxy) => {
+        // Preserve the source options when scripts export the same Naive node twice.
+        if (proxy.type === 'naive') proxy = { ...proxy };
         proxy._resolved = proxy.resolved;
 
         if (isSurgeStyleTarget && typeof proxy.name === 'string') {
@@ -835,8 +839,10 @@ function lastParse(proxy) {
     if (proxy.network === 'xhttp') {
         inferLoonRealityMlkem(proxy['xhttp-opts']?.['download-settings']);
     }
-    // CONNECT-UDP is opt-in for HTTP/2 CONNECT.
-    if (proxy.type !== 'h2-connect' || proxy.udp != null) {
+    // CONNECT-UDP and NaiveProxy UDP over TCP are opt-in.
+    if (proxy.type === 'naive') {
+        if (proxy.udp != null) proxy.udp = parseUdpFlag(proxy.udp);
+    } else if (proxy.type !== 'h2-connect' || proxy.udp != null) {
         proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
             typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,
         );
@@ -1009,7 +1015,9 @@ function lastParse(proxy) {
             proxy['packet-encoding'] = 'packetaddr';
         }
     }
-    if (
+    if (proxy.type === 'naive') {
+        proxy.tls = getNaiveProtocol(proxy) !== 'http';
+    } else if (
         [
             'trojan',
             'tuic',
@@ -1019,7 +1027,6 @@ function lastParse(proxy) {
             'anytls',
             'trusttunnel',
             'h2-connect',
-            'naive',
             'masque',
             'shadowquic',
         ].includes(proxy.type)
